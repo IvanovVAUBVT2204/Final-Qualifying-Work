@@ -1,0 +1,54 @@
+Файл package.entity.ts
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  ManyToOne,
+  OneToMany,
+  PrimaryGeneratedColumn,
+} from 'typeorm'
+import { Batch } from '../batches/batch.entity'
+import { Participant } from '../participants/participant.entity'
+import { PackageStatus } from '../common/enums/package-status.enum'
+import { PackageEvent } from '../events/package-event.entity'
+
+@Entity('packages')
+export class PackageUnit {
+  @PrimaryGeneratedColumn('uuid')
+  id: string
+
+  @Column({ unique: true })
+  serial: string
+
+  @Column({ unique: true })
+  sgtin: string
+
+  @ManyToOne(() => Batch, (batch: Batch) => batch.packages, {
+    eager: true,
+    onDelete: 'CASCADE',
+  })
+  batch: Batch
+
+  @ManyToOne(() => Participant, (participant: Participant) => participant.packages, {
+    nullable: true,
+    eager: true,
+    onDelete: 'SET NULL',
+  })
+  currentOwner: Participant | null
+
+  @Column({
+    type: 'enum',
+    enum: PackageStatus,
+    default: PackageStatus.CREATED,
+  })
+  currentStatus: PackageStatus
+
+  @Column({ default: false })
+  isBlocked: boolean
+
+  @CreateDateColumn()
+  createdAt: Date
+
+  @OneToMany(() => PackageEvent, (event: PackageEvent) => event.packageUnit)
+  events: PackageEvent[]
+}

@@ -1,0 +1,200 @@
+Файл events.service.ts
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import { createHash, randomUUID } from 'crypto'
+import { PackageEvent } from './package-event.entity'
+import { LedgerRecord } from './ledger-record.entity'
+import { PackageUnit } from '../packages/package.entity'
+import { Participant } from '../participants/participant.entity'
+import { CreatePackageEventDto } from './dto/create-package-event.dto'
+import { PackageEventType } from '../common/enums/package-event-type.enum'
+import { PackageStatus } from '../common/enums/package-status.enum'
+
+@Injectable()
+export class EventsService {
+  constructor(
+    @InjectRepository(PackageEvent)
+    private readonly eventsRepository: Repository<PackageEvent>,
+    @InjectRepository(LedgerRecord)
+    private readonly ledgerRepository: Repository<LedgerRecord>,
+    @InjectRepository(PackageUnit)
+    private readonly packagesRepository: Repository<PackageUnit>,
+    @InjectRepository(Participant)
+    private readonly participantsRepository: Repository<Participant>,
+  ) {}
+
+  async create(dto: CreatePackageEventDto) {
+    const pkg = await this.packagesRepository.findOne({
+      where: [{ sgtin: dto.packageCode }, { serial: dto.packageCode }],
+    })
+
+    if (!pkg) {
+      throw new NotFoundException('Упаковка не найдена')
+    }
+
+    const participant = await this.participantsRepository.findOne({
+      where: { id: dto.participantId },
+    })
+
+    if (!participant) {
+      throw new NotFoundException('Участник не найден')
+    }
+
+    const nextStatus = this.resolveNextStatus(pkg.currentStatus, dto.eventType)
+
+    const event = new PackageEvent()
+    event.packageUnit = pkg
+    event.participant = participant
+    event.eventType = dto.eventType
+    event.resultStatus = nextStatus
+    event.location = dto.location || null
+    event.reason = dto.reason || null
+    event.comment = dto.comment || null
+
+    const savedEvent = await this.eventsRepository.save(event)
+
+    const eventHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          eventId: savedEvent.id,
+          packageId: pkg.id,
+          participantId: participant.id,
+          eventType: savedEvent.eventType,
+          resultStatus: savedEvent.resultStatus,
+          eventTime: savedEvent.eventTime,
+          location: savedEvent.location,
+          reason: savedEvent.reason,
+          comment: savedEvent.comment,
+        }),
+      )
+      .digest('hex')
+
+    const ledgerRecord = new LedgerRecord()
+    ledgerRecord.event = savedEvent
+    ledgerRecord.eventHash = eventHash
+    ledgerRecord.txHash = randomUUID().replace(/-/g, '')
+
+    await this.ledgerRepository.save(ledgerRecord)
+
+    pkg.currentStatus = nextStatus
+
+    if (dto.eventType !== PackageEventType.VERIFIED) {
+      pkg.currentOwner = participant
+    }
+
+    pkg.isBlocked = nextStatus === PackageStatus.BLOCKED
+
+    await this.packagesRepository.save(pkg)
+
+    return this.eventsRepository.findOne({
+      where: { id: savedEvent.id },
+      relations: {
+        ledgerRecord: true,
+      },
+    })
+  }
+
+  private resolveNextStatus(
+    current: PackageStatus,
+    eventType: PackageEventType,
+  ): PackageStatus {
+    if (
+      current === PackageStatus.DISPENSED ||
+      current === PackageStatus.WRITTEN_OFF
+    ) {
+      if (eventType !== PackageEventType.VERIFIED) {
+        throw new BadRequestException(
+          'Для выбывшей упаковки недопустимы новые бизнес-события',
+        )
+      }
+    }
+
+    if (
+      current === PackageStatus.BLOCKED ||
+      current === PackageStatus.RECALLED
+    ) {
+      if (eventType !== PackageEventType.VERIFIED) {
+        throw new BadRequestException(
+          'Для заблокированной или отозванной упаковки операция недопустима',
+        )
+      }
+    }
+
+    switch (eventType) {
+      case PackageEventType.INTRODUCED:
+        if (current !== PackageStatus.CREATED) {
+          throw new BadRequestException('Ввод в оборот возможен только из created')
+        }
+        return PackageStatus.IN_CIRCULATION
+
+      case PackageEventType.SHIPPED:
+        if (
+          current !== PackageStatus.IN_CIRCULATION &&
+          current !== PackageStatus.RECEIVED
+        ) {
+          throw new BadRequestException('Отгрузка недопустима для текущего статуса')
+        }
+        return PackageStatus.SHIPPED
+
+      case PackageEventType.RECEIVED:
+        if (current !== PackageStatus.SHIPPED) {
+          throw new BadRequestException('Приемка возможна только после отгрузки')
+        }
+        return PackageStatus.RECEIVED
+
+      case PackageEventType.MOVED:
+        if (
+          current !== PackageStatus.RECEIVED &&
+          current !== PackageStatus.IN_CIRCULATION
+        ) {
+          throw new BadRequestException('Перемещение недопустимо для текущего статуса')
+        }
+        return PackageStatus.RECEIVED
+
+      case PackageEventType.VERIFIED:
+        return current
+
+      case PackageEventType.DISPENSED:
+        if (
+          current !== PackageStatus.RECEIVED &&
+          current !== PackageStatus.IN_CIRCULATION
+        ) {
+          throw new BadRequestException('Выбытие недопустимо для текущего статуса')
+        }
+        return PackageStatus.DISPENSED
+
+      case PackageEventType.WRITTEN_OFF:
+        if (
+          current !== PackageStatus.RECEIVED &&
+          current !== PackageStatus.IN_CIRCULATION &&
+          current !== PackageStatus.SHIPPED
+        ) {
+          throw new BadRequestException('Списание недопустимо для текущего статуса')
+        }
+        return PackageStatus.WRITTEN_OFF
+
+      case PackageEventType.RETURNED:
+        if (
+          current !== PackageStatus.RECEIVED &&
+          current !== PackageStatus.SHIPPED
+        ) {
+          throw new BadRequestException('Возврат недопустим для текущего статуса')
+        }
+        return PackageStatus.IN_CIRCULATION
+
+      case PackageEventType.BLOCKED:
+        return PackageStatus.BLOCKED
+
+      case PackageEventType.RECALLED:
+        return PackageStatus.RECALLED
+
+      default:
+        throw new BadRequestException('Неизвестный тип события')
+    }
+  }
+}

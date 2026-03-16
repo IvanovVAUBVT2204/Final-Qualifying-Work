@@ -1,0 +1,59 @@
+Файл package-event.entity.ts
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  ManyToOne,
+  OneToOne,
+  PrimaryGeneratedColumn,
+} from 'typeorm'
+import { PackageUnit } from '../packages/package.entity'
+import { Participant } from '../participants/participant.entity'
+import { PackageEventType } from '../common/enums/package-event-type.enum'
+import { PackageStatus } from '../common/enums/package-status.enum'
+import { LedgerRecord } from './ledger-record.entity'
+
+@Entity('package_events')
+export class PackageEvent {
+  @PrimaryGeneratedColumn('uuid')
+  id: string
+
+  @ManyToOne(() => PackageUnit, (pkg: PackageUnit) => pkg.events, {
+    eager: true,
+    onDelete: 'CASCADE',
+  })
+  packageUnit: PackageUnit
+
+  @ManyToOne(() => Participant, (participant: Participant) => participant.events, {
+    eager: true,
+    onDelete: 'CASCADE',
+  })
+  participant: Participant
+
+  @Column({
+    type: 'enum',
+    enum: PackageEventType,
+  })
+  eventType: PackageEventType
+
+  @Column({
+    type: 'enum',
+    enum: PackageStatus,
+  })
+  resultStatus: PackageStatus
+
+  @Column({ type: 'text', nullable: true })
+  location: string | null
+
+  @Column({ type: 'text', nullable: true })
+  reason: string | null
+
+  @Column({ type: 'text', nullable: true })
+  comment: string | null
+
+  @CreateDateColumn()
+  eventTime: Date
+
+  @OneToOne(() => LedgerRecord, (record: LedgerRecord) => record.event)
+  ledgerRecord: LedgerRecord
+}
